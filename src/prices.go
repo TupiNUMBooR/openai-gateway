@@ -96,7 +96,17 @@ type tokenDetails struct {
 }
 
 type usageResponse struct {
-	Model string `json:"model"`
+	Model  string `json:"model"`
+	Status string `json:"status"`
+	Output []struct {
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		Content []struct {
+			Annotations []struct {
+				Type string `json:"type"`
+			} `json:"annotations"`
+		} `json:"content"`
+	} `json:"output"`
 	Usage *struct {
 		Type          string       `json:"type"`
 		Seconds       *float64     `json:"seconds"`
@@ -110,6 +120,29 @@ type usageResponse struct {
 			Requests *int64 `json:"num_requests"`
 		} `json:"web_search"`
 	} `json:"tool_usage"`
+}
+
+func (r usageResponse) completedWithoutSearch() bool {
+	if r.Status != "completed" {
+		return false
+	}
+	answered := false
+	for _, item := range r.Output {
+		if item.Type == "web_search_call" {
+			return false
+		}
+		if item.Type == "message" && item.Role == "assistant" && len(item.Content) != 0 {
+			answered = true
+		}
+		for _, part := range item.Content {
+			for _, annotation := range part.Annotations {
+				if annotation.Type == "url_citation" {
+					return false
+				}
+			}
+		}
+	}
+	return answered
 }
 
 func (p priceTable) calculate(route, requested string, body []byte, webSearchEnabled bool) (float64, string, error) {
@@ -152,6 +185,9 @@ func (p priceTable) calculate(route, requested string, body []byte, webSearchEna
 		cost /= 1e6
 		stats := fmt.Sprintf(" input_tokens=%d cached_tokens=%d output_tokens=%d", input, d.Cached, output)
 		requests := response.ToolUsage.WebSearch.Requests
+		if requests == nil && webSearchEnabled && response.completedWithoutSearch() {
+			return cost, stats, nil
+		}
 		if webSearchEnabled || (requests != nil && *requests != 0) {
 			if requests == nil || *requests < 0 {
 				return 0, "", errors.New("invalid_web_search_usage")
