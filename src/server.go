@@ -289,7 +289,7 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 	}
 	status := response.StatusCode
 	if status < 200 || status >= 300 {
-		logger.Error("GATEWAY -> OPENAI | %s %s -> HTTP %d (%s) request_id=%q%s", r.Method, target, status, elapsed(), requestID, upstreamErrorDetails(body))
+		logger.Error("%s %s -> HTTP %d (%s) request_id=%q%s", r.Method, target, status, elapsed(), requestID, upstreamErrorDetails(body))
 		if contentType := response.Header.Get("Content-Type"); contentType != "" {
 			w.Header().Set("Content-Type", contentType)
 		}
@@ -298,7 +298,7 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	if len(bytes.TrimSpace(body)) == 0 || bytes.TrimSpace(body)[0] != '{' || !json.Valid(body) {
-		logger.Error("GATEWAY -> OPENAI | %s %s -> invalid JSON (%s) request_id=%q", r.Method, target, elapsed(), requestID)
+		logger.Error("%s %s -> invalid JSON (%s) request_id=%q", r.Method, target, elapsed(), requestID)
 		fail(w, 502, "invalid_upstream_response")
 		return
 	}
@@ -308,20 +308,20 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 		result["cost_usd"] = nil
 		cost, stats, priceErr := g.prices.calculate(path, p.model, body, p.webSearch)
 		if priceErr != nil {
-			logger.Error("GATEWAY -> OPENAI | %s %s -> HTTP %d (%s) model=%q cost=unavailable reason=%s request_id=%q", r.Method, target, status, elapsed(), p.model, priceErr, requestID)
+			logger.Error("%s %s -> HTTP %d (%s) model=%q cost=unavailable reason=%s request_id=%q", r.Method, target, status, elapsed(), p.model, priceErr, requestID)
 			writeJSON(w, status, result)
 			return
 		}
 		result["cost_usd"] = cost
 		costDetail = " model=" + strconv.Quote(p.model) + " cost=$" + logCost(cost) + stats
 	}
-	logger.Debug("GATEWAY -> OPENAI | %s %s -> HTTP %d (%s)%s%s request_id=%q", r.Method, target, status, elapsed(), p.details, costDetail, requestID)
+	logger.Debug("%s %s -> HTTP %d (%s)%s%s request_id=%q", r.Method, target, status, elapsed(), p.details, costDetail, requestID)
 	writeJSON(w, status, result)
 }
 
 func upstreamError(w http.ResponseWriter, method, target string, elapsed time.Duration, err error) {
 	outcome := httpOutcome(0, err)
-	logger.Error("GATEWAY -> OPENAI | %s %s -> %s (%s)", method, target, outcome, elapsed)
+	logger.Error("%s %s -> %s (%s)", method, target, outcome, elapsed)
 	if outcome == "timeout" {
 		fail(w, 504, "upstream_timeout")
 		return
