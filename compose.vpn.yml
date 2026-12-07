@@ -9,6 +9,8 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      DEBUG_LOGS: "true"
     network_mode: "service:vpn"
     depends_on:
       vpn:

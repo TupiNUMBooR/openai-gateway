@@ -9,5 +9,7 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      DEBUG_LOGS: "true"
     ports:
       - "127.0.0.1:17051:8080"
