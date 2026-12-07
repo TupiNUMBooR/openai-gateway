@@ -3,8 +3,6 @@ FROM golang:1.27-alpine AS build
 WORKDIR /src
 
 RUN apk add --no-cache ca-certificates
-COPY certs/ /usr/local/share/ca-certificates/
-RUN update-ca-certificates
 
 COPY src/go.* ./
 RUN --mount=type=cache,target=/go/pkg/mod \
@@ -18,7 +16,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 ARG VERSION
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    mkdir -p /out/etc/ssl/certs /out/data && \
+    mkdir -p /out/etc/ssl/certs && \
+    cp model-prices.json /out/ && \
     cp /etc/ssl/certs/ca-certificates.crt /out/etc/ssl/certs/ && \
     CGO_ENABLED=0 go build -mod=readonly -trimpath \
     -ldflags="-s -w -X=main.version=${VERSION:?}" -o /out/server .
