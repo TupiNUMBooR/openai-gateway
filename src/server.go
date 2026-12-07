@@ -60,6 +60,7 @@ func fail(w http.ResponseWriter, status int, code string) {
 type requestData struct {
 	body                        []byte
 	contentType, model, details string
+	webSearch                   bool
 }
 
 func jsonString(object map[string]json.RawMessage, key string) string {
@@ -107,8 +108,15 @@ func (g *gateway) prepare(r *http.Request, path string, body []byte) (requestDat
 			if json.Unmarshal(fields["tools"], &tools) != nil || tools == nil {
 				return p, "invalid_tools"
 			}
-			if len(tools) > 0 {
-				return p, "unsupported_tool"
+			for _, item := range tools {
+				var tool map[string]json.RawMessage
+				if json.Unmarshal(item, &tool) != nil || jsonString(tool, "type") == "" {
+					return p, "invalid_tools"
+				}
+				if jsonString(tool, "type") != "web_search" {
+					return p, "unsupported_tool"
+				}
+				p.webSearch = true
 			}
 		}
 		if background, exists := fields["background"]; exists && strings.TrimSpace(string(background)) != "false" {
@@ -251,6 +259,10 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 		reject(400, "unknown_model_price")
 		return
 	}
+	if p.webSearch && g.prices.webSearch == nil {
+		reject(400, "missing_web_search_price")
+		return
+	}
 	request, err := http.NewRequestWithContext(r.Context(), r.Method, target, bytes.NewReader(p.body))
 	if err != nil {
 		fail(w, 502, "upstream_request_failed")
@@ -294,7 +306,7 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 	costDetail := ""
 	if path != files {
 		result["cost_usd"] = nil
-		cost, stats, priceErr := g.prices.calculate(path, p.model, body)
+		cost, stats, priceErr := g.prices.calculate(path, p.model, body, p.webSearch)
 		if priceErr != nil {
 			logger.Error("GATEWAY -> OPENAI | %s %s -> HTTP %d (%s) model=%q cost=unavailable reason=%s request_id=%q", r.Method, target, status, elapsed(), p.model, priceErr, requestID)
 		} else {

@@ -24,7 +24,11 @@ func TestGatewayRoutes(t *testing.T) {
 		{"transcription", transcriptions, "", `{"text":"hi","usage":{"type":"duration","seconds":30}}`, "0.00225", true, 200, ""},
 		{"upload", files, "", `{"id":"file-1"}`, "", true, 200, ""},
 		{"missing usage", responses, `{"input":"hi"}`, `{"output":[]}`, "null", false, 200, ""},
-		{"unknown tool", responses, `{"tools":[{"type":"web_search"}]}`, "", "", false, 400, "unsupported_tool"},
+		{"unknown tool", responses, `{"tools":[{"type":"web_search"},{"type":"file_search"}]}`, "", "", false, 400, "unsupported_tool"},
+		{"paid searches", responses, `{"tools":[{"type":"web_search"}],"tool_choice":"auto"}`, `{"output":[{"type":"web_search_call"}],"usage":{"input_tokens":18,"output_tokens":43},"tool_usage":{"web_search":{"num_requests":3}}}`, "0.0300233", false, 200, ""},
+		{"search not used", responses, `{"tools":[{"type":"web_search"}]}`, `{"usage":{"input_tokens":18,"output_tokens":43},"tool_usage":{"web_search":{"num_requests":0}}}`, "0.0000233", false, 200, ""},
+		{"search usage missing", responses, `{"tools":[{"type":"web_search"}]}`, `{"output":[],"usage":{"input_tokens":18,"output_tokens":43}}`, "null", false, 200, ""},
+		{"malformed tool", responses, `{"tools":[null]}`, "", "", false, 400, "invalid_tools"},
 		{"malformed tools", responses, `{"tools":{}}`, "", "", false, 400, "invalid_tools"},
 		{"missing size", images, `{"prompt":"cat"}`, "", "", false, 400, "invalid_image_size"},
 		{"unknown tariff", responses, `{"model":"unknown"}`, "", "", false, 400, "unknown_model_price"},
@@ -78,6 +82,12 @@ func TestGatewayRoutes(t *testing.T) {
 						var input map[string]any
 						if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 							t.Fatal(err)
+						}
+						if strings.Contains(tc.body, "web_search") {
+							tools, ok := input["tools"].([]any)
+							if !ok || len(tools) != 1 || tools[0].(map[string]any)["type"] != "web_search" {
+								t.Error("web search tool was not forwarded")
+							}
 						}
 						if tc.path == images && (input["model"] != "gpt-image-2.5-sunburst" || input["quality"] != "low") {
 							t.Error("missing image defaults")

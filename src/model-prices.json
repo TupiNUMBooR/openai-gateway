@@ -1,4 +1,5 @@
 {
+  "web_search_usd_per_request": 0.01,
   "/v1/responses": {
     "gpt-6-astra": {
       "input_usd_per_million_tokens": 10,

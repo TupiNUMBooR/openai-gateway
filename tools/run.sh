@@ -3,6 +3,8 @@
 set -euo pipefail
 
 echo up
-docker compose up --build
+docker compose up -d --build
+echo logs
+docker compose logs -f openai-gateway || :
 echo down
-docker compose down --remove-orphans
+docker compose down

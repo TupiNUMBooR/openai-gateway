@@ -9,7 +9,12 @@ import (
 	"os"
 )
 
-type priceTable map[string]map[string]map[string]float64
+type priceTable struct {
+	models    map[string]map[string]map[string]float64
+	webSearch *float64
+}
+
+const webSearchRateField = "web_search_usd_per_request"
 
 const (
 	in       = "input_usd_per_million_tokens"
@@ -33,35 +38,41 @@ var priceFields = map[string][]string{
 func loadPrices(path string) (priceTable, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("open price table: %w", err)
+		return priceTable{}, fmt.Errorf("open price table: %w", err)
 	}
 	defer f.Close()
 	// Pointers distinguish explicit zero rates from null.
-	var raw map[string]map[string]map[string]*float64
+	var raw map[string]json.RawMessage
 	dec := json.NewDecoder(f)
 	if err := dec.Decode(&raw); err != nil {
-		return nil, fmt.Errorf("read price table: %w", err)
+		return priceTable{}, fmt.Errorf("read price table: %w", err)
+	}
+	table := priceTable{models: make(map[string]map[string]map[string]float64)}
+	if value, ok := raw[webSearchRateField]; ok {
+		if json.Unmarshal(value, &table.webSearch) != nil || table.webSearch == nil || *table.webSearch < 0 {
+			return priceTable{}, errors.New("invalid " + webSearchRateField)
+		}
+		delete(raw, webSearchRateField)
 	}
 	if dec.Decode(new(any)) != io.EOF || len(raw) != len(priceFields) {
-		return nil, errors.New("invalid price table sections")
+		return priceTable{}, errors.New("invalid price table sections")
 	}
-	table := make(priceTable)
 	for route, fields := range priceFields {
-		models := raw[route]
-		if len(models) == 0 {
-			return nil, fmt.Errorf("no tariffs for %s", route)
+		var models map[string]map[string]*float64
+		if json.Unmarshal(raw[route], &models) != nil || len(models) == 0 {
+			return priceTable{}, fmt.Errorf("no tariffs for %s", route)
 		}
-		table[route] = make(map[string]map[string]float64)
+		table.models[route] = make(map[string]map[string]float64)
 		for model, rates := range models {
 			if model == "" || len(rates) != len(fields) {
-				return nil, fmt.Errorf("invalid tariff for %s %q", route, model)
+				return priceTable{}, fmt.Errorf("invalid tariff for %s %q", route, model)
 			}
-			table[route][model] = make(map[string]float64)
+			table.models[route][model] = make(map[string]float64)
 			for _, field := range fields {
 				if rates[field] == nil || *rates[field] < 0 {
-					return nil, fmt.Errorf("invalid tariff %s for %s %q", field, route, model)
+					return priceTable{}, fmt.Errorf("invalid tariff %s for %s %q", field, route, model)
 				}
-				table[route][model][field] = *rates[field]
+				table.models[route][model][field] = *rates[field]
 			}
 		}
 	}
@@ -69,7 +80,7 @@ func loadPrices(path string) (priceTable, error) {
 }
 
 func (p priceTable) has(route, model string) bool {
-	_, ok := p[route][model]
+	_, ok := p.models[route][model]
 	return ok
 }
 
@@ -94,9 +105,14 @@ type usageResponse struct {
 		InputDetails  tokenDetails `json:"input_tokens_details"`
 		OutputDetails tokenDetails `json:"output_tokens_details"`
 	} `json:"usage"`
+	ToolUsage struct {
+		WebSearch struct {
+			Requests *int64 `json:"num_requests"`
+		} `json:"web_search"`
+	} `json:"tool_usage"`
 }
 
-func (p priceTable) calculate(route, requested string, body []byte) (float64, string, error) {
+func (p priceTable) calculate(route, requested string, body []byte, webSearchEnabled bool) (float64, string, error) {
 	var response usageResponse
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if dec.Decode(&response) != nil {
@@ -110,7 +126,7 @@ func (p priceTable) calculate(route, requested string, body []byte) (float64, st
 	if route == responses && response.Model != "" {
 		model = response.Model
 	}
-	rate, ok := p[route][model]
+	rate, ok := p.models[route][model]
 	if !ok {
 		return 0, "", errors.New("unknown_response_model_price")
 	}
@@ -133,7 +149,20 @@ func (p priceTable) calculate(route, requested string, body []byte) (float64, st
 		}
 		regular := input - d.Cached - d.Written
 		cost := float64(regular)*rate[in] + float64(d.Cached)*rate[cache] + float64(short)*rate[write30] + float64(long)*rate[write12] + float64(output)*rate[out]
-		return cost / 1e6, fmt.Sprintf(" input_tokens=%d cached_tokens=%d output_tokens=%d", input, d.Cached, output), nil
+		cost /= 1e6
+		stats := fmt.Sprintf(" input_tokens=%d cached_tokens=%d output_tokens=%d", input, d.Cached, output)
+		requests := response.ToolUsage.WebSearch.Requests
+		if webSearchEnabled || (requests != nil && *requests != 0) {
+			if requests == nil || *requests < 0 {
+				return 0, "", errors.New("invalid_web_search_usage")
+			}
+			if p.webSearch == nil {
+				return 0, "", errors.New("missing_web_search_price")
+			}
+			cost += float64(*requests) * *p.webSearch
+			stats += fmt.Sprintf(" web_search_requests=%d", *requests)
+		}
+		return cost, stats, nil
 	}
 	it, ii, iok := splitTokens(input, u.InputDetails, true)
 	ot, oi, ook := splitTokens(output, u.OutputDetails, false)
