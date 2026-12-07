@@ -229,14 +229,12 @@ curl -sS --fail-with-body http://127.0.0.1:17051/v1/images/generations \
 
 ## Логи
 
-Примеры ниже показывают UTC-время записи, HTTP-метод, адрес, длительность и данные операции. Для запросов с веб-поиском итоговая строка содержит `web_search_requests`. `DEBUG` включается через `DEBUG_LOGS=true`. Ошибки запроса и расчёта пишутся на уровне `ERROR`. Тела запросов и ответов, файлы и ключ API в лог не попадают.
-
-```text
+```log
 [2026-12-07T04:42:10.531Z] [INFO] Started openai-gateway (version=dev)
-[2026-12-07T04:42:11.531Z] [DEBUG] APP -> GATEWAY | GET /health -> HTTP 200 (0s)
 [2026-12-07T04:42:24.251Z] [DEBUG] GATEWAY -> OPENAI | POST https://api.openai.com/v1/images/generations -> HTTP 200 (12.4s) size="1088x1920" quality="low" model="gpt-image-2.5-sunburst" cost=$0.00605 text_in=10 image_in=0 text_out=0 image_out=200 request_id="req_123"
 [2026-12-07T04:42:25.531Z] [ERROR] APP -> GATEWAY | POST /v1/responses -> HTTP 400 (0s) reason=unsupported_tool
-[2026-12-07T04:42:27.531Z] [ERROR] GATEWAY -> OPENAI | POST https://api.openai.com/v1/audio/transcriptions -> HTTP 429 (240ms) request_id="req_124"
+[2026-12-07T04:42:27.531Z] [ERROR] GATEWAY -> OPENAI | POST https://api.openai.com/v1/audio/transcriptions -> HTTP 429 (240ms) request_id="req_124" error.code="rate_limit_exceeded"
+[2026-12-07T04:42:28.531Z] [ERROR] GATEWAY -> OPENAI | POST https://api.openai.com/v1/images/generations -> HTTP 400 (1.12s) request_id="req_126" error.code="invalid_value" error.param="size"
 [2026-12-07T04:42:29.531Z] [ERROR] GATEWAY -> OPENAI | POST https://api.openai.com/v1/audio/transcriptions -> HTTP 200 (820ms) model="gpt-transcribe" cost=unavailable reason=missing_usage request_id="req_125"
 [2026-12-07T04:47:30.531Z] [ERROR] GATEWAY -> OPENAI | POST https://api.openai.com/v1/responses -> timeout (5m0s)
 [2026-12-07T04:47:31.531Z] [INFO] Stopped openai-gateway (version=dev)

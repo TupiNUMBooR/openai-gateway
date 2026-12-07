@@ -44,7 +44,7 @@ func (g *gateway) routes() http.Handler {
 			g.forward(w, r, path)
 		})
 	}
-	return logIncoming(mux)
+	return mux
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -289,7 +289,7 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 	}
 	status := response.StatusCode
 	if status < 200 || status >= 300 {
-		logger.Error("GATEWAY -> OPENAI | %s %s -> HTTP %d (%s) request_id=%q", r.Method, target, status, elapsed(), requestID)
+		logger.Error("GATEWAY -> OPENAI | %s %s -> HTTP %d (%s) request_id=%q%s", r.Method, target, status, elapsed(), requestID, upstreamErrorDetails(body))
 		if contentType := response.Header.Get("Content-Type"); contentType != "" {
 			w.Header().Set("Content-Type", contentType)
 		}
@@ -309,10 +309,11 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 		cost, stats, priceErr := g.prices.calculate(path, p.model, body, p.webSearch)
 		if priceErr != nil {
 			logger.Error("GATEWAY -> OPENAI | %s %s -> HTTP %d (%s) model=%q cost=unavailable reason=%s request_id=%q", r.Method, target, status, elapsed(), p.model, priceErr, requestID)
-		} else {
-			result["cost_usd"] = cost
-			costDetail = " model=" + strconv.Quote(p.model) + " cost=$" + strconv.FormatFloat(cost, 'f', -1, 64) + stats
+			writeJSON(w, status, result)
+			return
 		}
+		result["cost_usd"] = cost
+		costDetail = " model=" + strconv.Quote(p.model) + " cost=$" + logCost(cost) + stats
 	}
 	logger.Debug("GATEWAY -> OPENAI | %s %s -> HTTP %d (%s)%s%s request_id=%q", r.Method, target, status, elapsed(), p.details, costDetail, requestID)
 	writeJSON(w, status, result)

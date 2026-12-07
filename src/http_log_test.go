@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"syscall"
 	"testing"
@@ -36,24 +34,31 @@ func TestHTTPOutcomeSanitizesErrors(t *testing.T) {
 	}
 }
 
-func TestLoggedResponseRecordsFirstStatus(t *testing.T) {
-	t.Run("implicit status", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		response := &loggedResponse{ResponseWriter: recorder}
-		n, err := response.Write([]byte("hello"))
-		if n != 5 || err != nil || response.status != http.StatusOK ||
-			recorder.Code != http.StatusOK || recorder.Body.String() != "hello" {
-			t.Fatalf("wrote %d bytes, err=%v, logged=%d, response=%d %q", n, err, response.status, recorder.Code, recorder.Body)
+func TestLogCost(t *testing.T) {
+	for _, tc := range []struct {
+		cost float64
+		want string
+	}{
+		{0, "0"},
+		{0.00451, "0.00451"},
+		{0.00029417500000000004, "0.000294175"},
+	} {
+		if got := logCost(tc.cost); got != tc.want {
+			t.Errorf("logCost(%g) = %q, want %q", tc.cost, got, tc.want)
 		}
-	})
-	t.Run("explicit status", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		response := &loggedResponse{ResponseWriter: recorder}
-		response.WriteHeader(http.StatusCreated)
-		response.WriteHeader(http.StatusInternalServerError)
-		_, _ = response.Write([]byte("created"))
-		if response.status != http.StatusCreated || recorder.Code != http.StatusCreated || recorder.Body.String() != "created" {
-			t.Fatalf("logged=%d, response=%d %q", response.status, recorder.Code, recorder.Body)
+	}
+}
+
+func TestUpstreamErrorDetails(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"error":{"code":"invalid_value","param":"size","message":"private detail"}}`, ` error.code="invalid_value" error.param="size"`},
+		{`{"error":{"code":"rate_limit_exceeded","param":null}}`, ` error.code="rate_limit_exceeded"`},
+		{`{"error":{"code":null,"param":"input\nexample"}}`, ` error.param="input\nexample"`},
+		{`{"error":{"message":"private detail"}}`, ""},
+		{"bad gateway", ""},
+	} {
+		if got := upstreamErrorDetails([]byte(tc.body)); got != tc.want {
+			t.Errorf("upstreamErrorDetails(%q) = %q, want %q", tc.body, got, tc.want)
 		}
-	})
+	}
 }
