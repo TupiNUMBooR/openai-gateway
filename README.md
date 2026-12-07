@@ -23,14 +23,9 @@ HTTP-шлюз к OpenAI для генерации ответов и изобра
 
 ```dotenv
 OPENAI_API_KEY=
-DEBUG_LOGS=false
-OPENAI_TEXT_MODEL=gpt-6-luna
-OPENAI_TRANSCRIBE_MODEL=gpt-transcribe
-OPENAI_IMAGE_MODEL=gpt-image-2.5-sunburst
-OPENAI_IMAGE_QUALITY=low
 ```
 
-Укажите ключ OpenAI в `OPENAI_API_KEY`. Вызывающему приложению этот ключ не нужен. Для подробных HTTP-логов задайте `DEBUG_LOGS=true`.
+Укажите ключ OpenAI в `OPENAI_API_KEY`. Вызывающему приложению этот ключ не нужен.
 
 [Ключи OpenAI API](https://platform.openai.com/api-keys)
 
@@ -42,6 +37,12 @@ services:
     image: ghcr.io/tupinumboor/openai-gateway:latest
     restart: unless-stopped
     env_file: .env
+    environment:
+      OPENAI_TEXT_MODEL: gpt-6-luna
+      OPENAI_TRANSCRIBE_MODEL: gpt-transcribe
+      OPENAI_IMAGE_MODEL: gpt-image-2.5-sunburst
+      OPENAI_IMAGE_QUALITY: low
+      DEBUG_LOGS: true
 ```
 
 Запустите `docker compose up -d openai-gateway`. Из той же сети Compose используйте `http://openai-gateway:8080`.
@@ -55,7 +56,11 @@ docker compose up -d --build
 curl -fsS http://127.0.0.1:17051/health | jq .
 ```
 
-Для запуска с репозиторным Compose положите клиентский профиль в `./data/client.ovpn`. В конфигурации с Gluetun шлюз использует `network_mode: "service:vpn"`, а порт `127.0.0.1:17051:8080` публикуется на сервисе `vpn`. Из той же сети Compose приложение обращается к `http://vpn:8080`. Для подключения с логином и паролем передайте `OPENVPN_USER` и `OPENVPN_PASSWORD` сервису `vpn`.
+Для запуска через OpenVPN сохраните клиентский профиль в `./data/client.ovpn` и добавьте в `.env`:
+
+```dotenv
+COMPOSE_FILE=compose.vpn.yml
+```
 
 ## API
 
@@ -102,17 +107,23 @@ curl -sS --fail-with-body http://127.0.0.1:17051/v1/responses \
 }
 ```
 
-Шлюз рассчитывает цену по входным и выходным токенам с учётом кэшированного ввода. Клиент проверяет `response.status` и берёт результат из `response.output`. Версия 1.0.0 принимает синхронные запросы со стандартным тарифом. Поле `tools` можно опустить или передать пустым массивом. Из инструментов поддерживается `web_search`. Остальные получают `400 unsupported_tool`, неверный формат — `400 invalid_tools`.
+Шлюз ждёт завершения запроса к OpenAI и возвращает ответ целиком. Стоимость рассчитывается по стандартным ставкам OpenAI с учётом входных, кэшированных и выходных токенов. Поле `tools` можно опустить или передать пустым массивом. Из инструментов поддерживается `web_search`. Остальные получают `400 unsupported_tool`, неверный формат — `400 invalid_tools`.
 
 ### Веб-поиск
 
 Добавьте `"tools": [{"type":"web_search"}]` в запрос к `POST /v1/responses`. С `"tool_choice":"auto"` модель сама решает, нужен ли поиск.
 
 ```bash
-bash tools/test-openai-gateway.sh --web-search 'Найди свежие цены на бананы в Иванове и дай ссылки.'
+bash tools/test-openai-gateway.sh --web-search 'Найди свежие цены на бананы в Иваново и дай ссылки.'
 ```
 
 Ссылки на источники приходят в `response.output[].content[].annotations` с типом `url_citation`. Шлюз сохраняет их в ответе. Клиент выводит их пользователю. [Документация OpenAI по веб-поиску](https://developers.openai.com/api/docs/guides/tools-web-search).
+
+### Дополнительная документация
+
+- [Обычные текстовые ответы](https://developers.openai.com/api/docs/guides/text) — как передать промпт и получить текст
+- [Структурированные ответы](https://developers.openai.com/api/docs/guides/structured-outputs) — как получить JSON по заданной схеме
+- [Инструменты Responses API](https://developers.openai.com/api/docs/guides/tools)
 
 ### Транскрипция аудио
 
@@ -133,7 +144,7 @@ curl -sS --fail-with-body http://127.0.0.1:17051/v1/audio/transcriptions \
 }
 ```
 
-Текст доступен в `response.text`. Если клиент опустил `model` или `response_format`, шлюз подставляет `OPENAI_TRANSCRIBE_MODEL` или `json` соответственно. Для расчёта цены шлюз использует модель из запроса и данные `usage` из ответа OpenAI.
+Если `model` не указан, шлюз использует модель из `OPENAI_TRANSCRIBE_MODEL`. Для `response_format` поддерживается только `json`, поэтому это поле можно опустить. Стоимость рассчитывается по выбранной модели и данным `usage` из ответа OpenAI.
 
 ### Загрузка файлов
 
@@ -212,7 +223,7 @@ curl -sS --fail-with-body http://127.0.0.1:17051/v1/images/generations \
 | Генерация изображения | Текстовые и графические токены на входе и выходе × соответствующие ставки. Сумму делим на миллион. |
 | Загрузка файла | Поле `cost_usd` отсутствует. |
 
-Начальные ставки перенесены из конфигурации Шуры и VG2. Таблица содержит стандартные ставки, для текста — ставки короткого контекста. При обновлении сверяйте их с [тарифами OpenAI API](https://developers.openai.com/api/docs/pricing) и [ценами на токены изображений](https://developers.openai.com/api/docs/pricing#image-tokens). Для генерации ответа шлюз использует модель из ответа, если OpenAI её вернул. Если API возвращает отдельный идентификатор версии модели, укажите для него тариф в таблице. Оплаченный результат с неизвестной стоимостью возвращается с `cost_usd: null`.
+Таблица содержит стандартные ставки, для текста — ставки короткого контекста. При обновлении сверяйте их с [тарифами OpenAI API](https://developers.openai.com/api/docs/pricing) и [ценами на токены изображений](https://developers.openai.com/api/docs/pricing#image-tokens). Для генерации ответа шлюз использует модель из ответа, если OpenAI её вернул. Если API возвращает отдельный идентификатор версии модели, укажите для него тариф в таблице. Оплаченный результат с неизвестной стоимостью возвращается с `cost_usd: null`.
 
 Ставка веб-поиска в стандартной таблице составляет $0.01 за платный вызов. Явный ноль в `num_requests` означает, что надбавки нет. Если поиск разрешён, но счётчик отсутствует, шлюз сохраняет ответ и возвращает `cost_usd: null`. Старые таблицы без ставки продолжают работать для запросов без поиска. Запрос с поиском в этом случае получает `400 missing_web_search_price` до обращения к OpenAI. [Тарифы инструментов OpenAI](https://developers.openai.com/api/docs/pricing#tools).
 
@@ -242,10 +253,8 @@ bash tools/test-openai-gateway.sh 'Сколько будет 2 + 2?'
 
 ```bash
 tools/respond.sh 'Сколько будет 2 + 2?'
-tools/respond.sh --web-search 'Сколько стоят бананы в Иванове?'
+tools/respond.sh --web-search 'Сколько стоят бананы в Иваново?'
 tools/generate-image.sh fox.png 1024x1024 'Рыжая лиса в неоновом лесу'
 tools/transcribe.sh voice.ogg
-tools/recognize-text.sh screenshot.png
+tools/see.sh screenshot.png "Что тут написано?"
 ```
-
-`generate-image.sh` сохраняет PNG и выводит стоимость. Остальные команды выводят JSON шлюза. `recognize-text.sh` загружает изображение в OpenAI со сроком хранения один час и передаёт его в `/v1/responses`. Адрес шлюза можно задать через `OPENAI_GATEWAY_URL`.
