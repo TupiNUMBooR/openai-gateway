@@ -51,19 +51,19 @@ func run() error {
 	defer stop()
 
 	done := make(chan error, 1)
-	logger.Info("Started openai-gateway (version=%s)", version)
+	logger.Info("Starting openai-gateway (version=%s)", version)
 	go func() { done <- server.Serve(listener) }()
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+		logger.Info("Shutting down openai-gateway (version=%s)", version)
 		shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
 			_ = server.Close()
 			return err
 		}
-		logger.Info("Stopped openai-gateway (version=%s)", version)
 		return nil
 	}
 }
