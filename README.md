@@ -15,60 +15,47 @@
 
 HTTP-шлюз к OpenAI для генерации ответов и изображений, транскрипции аудио и загрузки файлов. Для генерации ответов и изображений, а также транскрипции шлюз рассчитывает стоимость вызова в долларах по модели, данным `usage` и своей таблице тарифов.
 
-## Запуск
+## Локальный запуск
 
-### Конфигурация
-
-Создайте `.env` рядом с `compose.yml`.
+Укажите [ключ OpenAI API](https://platform.openai.com/api-keys) в `.env`.
 
 ```dotenv
 OPENAI_API_KEY=
 ```
-
-Укажите ключ OpenAI в `OPENAI_API_KEY`. Вызывающему приложению этот ключ не нужен.
-
-[Ключи OpenAI API](https://platform.openai.com/api-keys)
-
-### В своём Docker Compose
-
-```yaml
-services:
-  openai-gateway:
-    image: ghcr.io/tupinumboor/openai-gateway:latest
-    restart: unless-stopped
-    env_file: .env
-    environment:
-      OPENAI_TEXT_MODEL: ${OPENAI_TEXT_MODEL:-gpt-6-luna}
-      OPENAI_TRANSCRIBE_MODEL: ${OPENAI_TRANSCRIBE_MODEL:-gpt-transcribe}
-      OPENAI_IMAGE_MODEL: ${OPENAI_IMAGE_MODEL:-gpt-image-2.5-sunburst}
-      OPENAI_IMAGE_QUALITY: ${OPENAI_IMAGE_QUALITY:-low}
-      DEBUG_LOGS: true
-```
-
-Запустите `docker compose up -d openai-gateway`. Из той же сети Compose используйте `http://openai-gateway:8080`.
-
-### Из репозитория
-
-Соберите и запустите шлюз из корня репозитория.
 
 ```bash
 docker compose up -d --build
 curl -fsS http://127.0.0.1:17051/health | jq .
 ```
 
-Для запуска через OpenVPN сохраните клиентский профиль в `./data/client.ovpn` и добавьте в `.env`:
-
-```dotenv
-COMPOSE_FILE=compose.vpn.yml
-```
-
-Для Tailscale укажите в `.env` ключ регистрации `TS_AUTHKEY` и Tailscale IP или имя exit node в `TS_EXIT_NODE`. Запустите:
+Для OpenVPN сохраните клиентский профиль в `data/client.ovpn`. Для Tailscale задайте `TS_AUTHKEY` и `TS_EXIT_NODE`. Выберите соответствующую команду запуска.
 
 ```bash
+docker compose -f compose.vpn.yml up -d --build
 docker compose -f compose.tailscale.yml up -d --build
 ```
 
-Чтобы сделать этот вариант основным для репозитория, задайте `COMPOSE_FILE=compose.tailscale.yml` в `.env`. Шлюз доступен по прежнему адресу `http://127.0.0.1:17051`. Модели и качество можно переопределить в `.env` во всех вариантах Compose.
+## В своём Docker Compose
+
+```yaml
+services:
+  openai-gateway:
+    image: ghcr.io/tupinumboor/openai-gateway:latest
+    restart: unless-stopped
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?}
+      OPENAI_TEXT_MODEL: gpt-6-luna
+      OPENAI_TRANSCRIBE_MODEL: gpt-transcribe
+      OPENAI_IMAGE_MODEL: gpt-image-2.5-sunburst
+      OPENAI_IMAGE_QUALITY: low
+      DEBUG_LOGS: "false"
+```
+
+```bash
+docker compose up -d openai-gateway
+```
+
+Из той же сети Compose обращайтесь к `http://openai-gateway:8080`.
 
 ## API
 
