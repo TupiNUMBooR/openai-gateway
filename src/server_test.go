@@ -33,6 +33,10 @@ func TestGatewayRoutes(t *testing.T) {
 		{"search usage missing", responses, `{"tools":[{"type":"web_search"}]}`, `{"output":[],"usage":{"input_tokens":18,"output_tokens":43}}`, "null", false, 200, ""},
 		{"malformed tool", responses, `{"tools":[null]}`, "", "", false, 400, "invalid_tools"},
 		{"malformed tools", responses, `{"tools":{}}`, "", "", false, 400, "invalid_tools"},
+		{"generated image", responses, `{"tools":[{"type":"web_search"},{"type":"image_generation"}]}`, `{"status":"completed","output":[{"type":"image_generation_call","result":"AA=="}],"usage":{"input_tokens":18,"output_tokens":43},"tool_usage":{"image_gen":{"input_tokens":30,"output_tokens":200,"input_tokens_details":{"text_tokens":20,"image_tokens":10},"cached_tokens":8,"cached_tokens_details":{"cached_text_tokens":5,"cached_image_tokens":3}}}}`, "0.00616655", false, 200, ""},
+		{"image without usage", responses, `{"tools":[{"type":"image_generation","model":"gpt-image-2.5-flare","quality":"medium"}]}`, `{"status":"completed","output":[{"type":"image_generation_call","result":"AA=="}],"usage":{"input_tokens":18,"output_tokens":43}}`, "null", false, 200, ""},
+		{"image tool unused", responses, `{"tools":[{"type":"image_generation"}]}`, `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":18,"output_tokens":43}}`, "0.0000233", false, 200, ""},
+		{"unknown image tool model", responses, `{"tools":[{"type":"image_generation","model":"unknown"}]}`, "", "", false, 400, "unknown_image_model_price"},
 		{"missing size", images, `{"prompt":"cat"}`, "", "", false, 400, "invalid_image_size"},
 		{"unknown tariff", responses, `{"model":"unknown"}`, "", "", false, 400, "unknown_model_price"},
 		{"upstream 429", responses, `{"input":"hi"}`, `{"error":{"message":"limited"}}`, "", false, 429, ""},
@@ -86,10 +90,32 @@ func TestGatewayRoutes(t *testing.T) {
 						if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 							t.Fatal(err)
 						}
-						if strings.Contains(tc.body, "web_search") {
-							tools, ok := input["tools"].([]any)
-							if !ok || len(tools) != 1 || tools[0].(map[string]any)["type"] != "web_search" {
-								t.Error("web search tool was not forwarded")
+						var original struct {
+							Tools []map[string]any
+						}
+						if err := json.Unmarshal([]byte(tc.body), &original); err != nil {
+							t.Fatal(err)
+						}
+						forwarded, _ := input["tools"].([]any)
+						if len(forwarded) != len(original.Tools) {
+							t.Fatal("the gateway changed the number of tools")
+						}
+						for i, requested := range original.Tools {
+							tool, ok := forwarded[i].(map[string]any)
+							if !ok || tool["type"] != requested["type"] {
+								t.Fatal("the gateway changed a tool's type")
+							}
+							if requested["type"] == "image_generation" {
+								model, quality := "gpt-image-2.5-sunburst", "low"
+								if value, exists := requested["model"].(string); exists {
+									model = value
+								}
+								if value, exists := requested["quality"].(string); exists {
+									quality = value
+								}
+								if tool["model"] != model || tool["quality"] != quality {
+									t.Errorf("unexpected image tool settings: %v", tool)
+								}
 							}
 						}
 						if tc.path == images && (input["model"] != "gpt-image-2.5-sunburst" || input["quality"] != "low") {
@@ -131,9 +157,17 @@ func TestGatewayRoutes(t *testing.T) {
 			if string(result["response"]) != tc.upstream {
 				t.Fatal("upstream response changed")
 			}
-			if tc.name == "paid searches" {
+			var breakdownKey string
+			var breakdownUSD float64
+			switch tc.name {
+			case "paid searches":
+				breakdownKey, breakdownUSD = "web_search", 0.03
+			case "generated image":
+				breakdownKey, breakdownUSD = "image_generation", 0.00614325
+			}
+			if breakdownKey != "" {
 				var breakdown map[string]float64
-				if err := json.Unmarshal(result["cost_breakdown_usd"], &breakdown); err != nil || breakdown["web_search"] != 0.03 {
+				if err := json.Unmarshal(result["cost_breakdown_usd"], &breakdown); err != nil || breakdown[breakdownKey] != breakdownUSD {
 					t.Fatalf("unexpected cost breakdown: %s", result["cost_breakdown_usd"])
 				}
 			} else if _, exists := result["cost_breakdown_usd"]; exists {

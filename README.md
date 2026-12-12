@@ -38,10 +38,10 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      OPENAI_TEXT_MODEL: gpt-6-luna
-      OPENAI_TRANSCRIBE_MODEL: gpt-transcribe
-      OPENAI_IMAGE_MODEL: gpt-image-2.5-sunburst
-      OPENAI_IMAGE_QUALITY: low
+      OPENAI_TEXT_MODEL: ${OPENAI_TEXT_MODEL:-gpt-6-luna}
+      OPENAI_TRANSCRIBE_MODEL: ${OPENAI_TRANSCRIBE_MODEL:-gpt-transcribe}
+      OPENAI_IMAGE_MODEL: ${OPENAI_IMAGE_MODEL:-gpt-image-2.5-sunburst}
+      OPENAI_IMAGE_QUALITY: ${OPENAI_IMAGE_QUALITY:-low}
       DEBUG_LOGS: true
 ```
 
@@ -61,6 +61,14 @@ curl -fsS http://127.0.0.1:17051/health | jq .
 ```dotenv
 COMPOSE_FILE=compose.vpn.yml
 ```
+
+Для Tailscale укажите в `.env` ключ регистрации `TS_AUTHKEY` и Tailscale IP или имя exit node в `TS_EXIT_NODE`. Запустите:
+
+```bash
+docker compose -f compose.tailscale.yml up -d --build
+```
+
+Чтобы сделать этот вариант основным для репозитория, задайте `COMPOSE_FILE=compose.tailscale.yml` в `.env`. Шлюз доступен по прежнему адресу `http://127.0.0.1:17051`. Модели и качество можно переопределить в `.env` во всех вариантах Compose.
 
 ## API
 
@@ -107,17 +115,17 @@ curl -sS --fail-with-body http://127.0.0.1:17051/v1/responses \
 }
 ```
 
-Шлюз ждёт завершения запроса к OpenAI и возвращает ответ целиком. Стоимость рассчитывается по стандартным ставкам OpenAI с учётом входных, кэшированных и выходных токенов. Поле `tools` можно опустить или передать пустым массивом. Из инструментов поддерживается `web_search`. Остальные получают `400 unsupported_tool`, неверный формат — `400 invalid_tools`.
+Шлюз ждёт завершения запроса к OpenAI и возвращает ответ целиком. Стоимость рассчитывается по стандартным ставкам OpenAI с учётом входных, кэшированных и выходных токенов. Поле `tools` можно опустить или передать пустым массивом. Из инструментов поддерживаются `web_search` и `image_generation`. Остальные получают `400 unsupported_tool`, неверный формат — `400 invalid_tools`.
 
 ### Веб-поиск
 
 Добавьте `"tools": [{"type":"web_search"}]` в запрос к `POST /v1/responses`. С `"tool_choice":"auto"` модель сама решает, нужен ли поиск.
 
 ```bash
-bash tools/test-openai-gateway.sh --web-search 'Найди свежие цены на бананы в Иваново и дай ссылки.'
+bash tools/test-web-search.sh 'Найди свежие цены на бананы в Иваново и дай ссылки.'
 ```
 
-Если шлюз рассчитал стоимость и `num_requests` больше нуля, ответ дополнительно содержит `cost_breakdown_usd`, например `{"web_search": 0.01}`. Поле содержит в долларах отдельные составляющие, уже включённые в `cost_usd`. Шлюз опускает поле, когда разбивка недоступна или платных вызовов поиска не было. Клиенты используют известные им ключи.
+Если шлюз рассчитал стоимость и `num_requests` больше нуля, ответ дополнительно содержит `cost_breakdown_usd`, например `{"web_search": 0.01}`. Поле содержит в долларах отдельные составляющие, уже включённые в `cost_usd`. Шлюз опускает поле, если разбивка недоступна или платные инструменты не использовались. Клиенты используют известные им ключи.
 
 Ссылки на источники приходят в `response.output[].content[].annotations` с типом `url_citation`. Шлюз сохраняет их в ответе. Клиент выводит их пользователю. [Документация OpenAI по веб-поиску](https://developers.openai.com/api/docs/guides/tools-web-search).
 
@@ -126,6 +134,20 @@ bash tools/test-openai-gateway.sh --web-search 'Найди свежие цены
 - [Обычные текстовые ответы](https://developers.openai.com/api/docs/guides/text) — как передать промпт и получить текст
 - [Структурированные ответы](https://developers.openai.com/api/docs/guides/structured-outputs) — как получить JSON по заданной схеме
 - [Инструменты Responses API](https://developers.openai.com/api/docs/guides/tools)
+
+### Изображения в ответе
+
+Добавьте в `tools` объект `{"type":"image_generation","model":"gpt-image-2.5-sunburst","quality":"low"}`. Если модель или качество опущены, шлюз подставляет `OPENAI_IMAGE_MODEL` и `OPENAI_IMAGE_QUALITY`. OpenAI возвращает изображение в base64 в поле `result` элемента `image_generation_call`. [Инструмент генерации изображений](https://developers.openai.com/api/docs/guides/tools-image-generation)
+
+К стоимости текстовой модели прибавляется стоимость по `response.tool_usage.image_gen`. Она отражена в `cost_breakdown_usd.image_generation`. Скидка за кеш учитывается по доступным счётчикам, поэтому оценка может отличаться от итогового счёта OpenAI. Если инструмент использован, но данных о токенах для расчёта нет, шлюз возвращает ответ с `cost_usd: null`.
+
+Проверка авто-вызова инструмента с моделью и качеством шлюза:
+
+```bash
+bash tools/test-image-generation.sh user/test-image.png 'Нарисуй рыжего кота в скафандре на Луне.'
+```
+
+Скрипт сохраняет PNG и выводит ответ с оценкой стоимости без base64. Оба теста используют `tool_choice: auto` и завершаются с ошибкой, если модель ответила без ожидаемого результата инструмента.
 
 ### Транскрипция аудио
 

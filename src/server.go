@@ -60,6 +60,7 @@ func fail(w http.ResponseWriter, status int, code string) {
 type requestData struct {
 	body                        []byte
 	contentType, model, details string
+	imageToolModel              string
 	webSearch                   bool
 }
 
@@ -100,6 +101,7 @@ func (g *gateway) prepare(r *http.Request, path string, body []byte) (requestDat
 		return p, "unsupported_stream"
 	}
 	originalFieldCount := len(fields)
+	toolsChanged := false
 	var ok bool
 	switch path {
 	case responses:
@@ -108,15 +110,35 @@ func (g *gateway) prepare(r *http.Request, path string, body []byte) (requestDat
 			if json.Unmarshal(fields["tools"], &tools) != nil || tools == nil {
 				return p, "invalid_tools"
 			}
-			for _, item := range tools {
+			for i, item := range tools {
 				var tool map[string]json.RawMessage
 				if json.Unmarshal(item, &tool) != nil || jsonString(tool, "type") == "" {
 					return p, "invalid_tools"
 				}
-				if jsonString(tool, "type") != "web_search" {
+				switch jsonString(tool, "type") {
+				case "web_search":
+					p.webSearch = true
+				case "image_generation":
+					if p.imageToolModel != "" {
+						return p, "invalid_tools"
+					}
+					fieldCount := len(tool)
+					model, modelOK := defaultField(tool, "model", g.imageModel)
+					_, qualityOK := defaultField(tool, "quality", g.imageQuality)
+					if !modelOK || !qualityOK {
+						return p, "invalid_image_tool"
+					}
+					p.imageToolModel = model
+					if len(tool) != fieldCount {
+						tools[i], _ = json.Marshal(tool)
+						toolsChanged = true
+					}
+				default:
 					return p, "unsupported_tool"
 				}
-				p.webSearch = true
+			}
+			if toolsChanged {
+				fields["tools"], _ = json.Marshal(tools)
 			}
 		}
 		if background, exists := fields["background"]; exists && strings.TrimSpace(string(background)) != "false" {
@@ -141,7 +163,7 @@ func (g *gateway) prepare(r *http.Request, path string, body []byte) (requestDat
 	if !ok {
 		return p, "invalid_model"
 	}
-	if len(fields) != originalFieldCount {
+	if len(fields) != originalFieldCount || toolsChanged {
 		p.body, _ = json.Marshal(fields)
 	}
 	return p, ""
@@ -259,6 +281,10 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 		reject(400, "unknown_model_price")
 		return
 	}
+	if p.imageToolModel != "" && !g.prices.has(images, p.imageToolModel) {
+		reject(400, "unknown_image_model_price")
+		return
+	}
 	if p.webSearch && g.prices.webSearch == nil {
 		reject(400, "missing_web_search_price")
 		return
@@ -306,7 +332,7 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 	costDetail := ""
 	if path != files {
 		result["cost_usd"] = nil
-		estimate, priceErr := g.prices.calculate(path, p.model, body, p.webSearch)
+		estimate, priceErr := g.prices.calculate(path, p, body)
 		if priceErr != nil {
 			logger.Error("%s %s -> HTTP %d (%s) model=%q cost=unavailable reason=%s request_id=%q", r.Method, target, status, elapsed(), p.model, priceErr, requestID)
 			writeJSON(w, status, result)

@@ -17,16 +17,18 @@ type priceTable struct {
 const webSearchRateField = "web_search_usd_per_request"
 
 const (
-	in       = "input_usd_per_million_tokens"
-	out      = "output_usd_per_million_tokens"
-	cache    = "cached_input_usd_per_million_tokens"
-	write30  = "cache_write_30m_usd_per_million_tokens"
-	write12  = "cache_write_12h_usd_per_million_tokens"
-	textIn   = "text_input_usd_per_million_tokens"
-	textOut  = "text_output_usd_per_million_tokens"
-	imageIn  = "image_input_usd_per_million_tokens"
-	imageOut = "image_output_usd_per_million_tokens"
-	minute   = "usd_per_minute"
+	in            = "input_usd_per_million_tokens"
+	out           = "output_usd_per_million_tokens"
+	cache         = "cached_input_usd_per_million_tokens"
+	write30       = "cache_write_30m_usd_per_million_tokens"
+	write12       = "cache_write_12h_usd_per_million_tokens"
+	textIn        = "text_input_usd_per_million_tokens"
+	textOut       = "text_output_usd_per_million_tokens"
+	cachedTextIn  = "cached_text_input_usd_per_million_tokens"
+	cachedImageIn = "cached_image_input_usd_per_million_tokens"
+	imageIn       = "image_input_usd_per_million_tokens"
+	imageOut      = "image_output_usd_per_million_tokens"
+	minute        = "usd_per_minute"
 )
 
 var priceFields = map[string][]string{
@@ -64,11 +66,19 @@ func loadPrices(path string) (priceTable, error) {
 		}
 		table.models[route] = make(map[string]map[string]float64)
 		for model, rates := range models {
-			if model == "" || len(rates) != len(fields) {
+			modelFields := fields
+			if route == images {
+				for _, field := range []string{cachedTextIn, cachedImageIn} {
+					if _, exists := rates[field]; exists {
+						modelFields = append(modelFields, field)
+					}
+				}
+			}
+			if model == "" || len(rates) != len(modelFields) {
 				return priceTable{}, fmt.Errorf("invalid tariff for %s %q", route, model)
 			}
 			table.models[route][model] = make(map[string]float64)
-			for _, field := range fields {
+			for _, field := range modelFields {
 				if rates[field] == nil || *rates[field] < 0 {
 					return priceTable{}, fmt.Errorf("invalid tariff %s for %s %q", field, route, model)
 				}
@@ -116,6 +126,7 @@ type usageResponse struct {
 		OutputDetails tokenDetails `json:"output_tokens_details"`
 	} `json:"usage"`
 	ToolUsage struct {
+		ImageGen  *imageToolUsage `json:"image_gen"`
 		WebSearch struct {
 			Requests *int64 `json:"num_requests"`
 		} `json:"web_search"`
@@ -131,7 +142,7 @@ func (r usageResponse) completedWithoutSearch() bool {
 		if item.Type == "web_search_call" {
 			return false
 		}
-		if item.Type == "message" && item.Role == "assistant" && len(item.Content) != 0 {
+		if item.Type == "image_generation_call" || (item.Type == "message" && item.Role == "assistant" && len(item.Content) != 0) {
 			answered = true
 		}
 		for _, part := range item.Content {
@@ -151,7 +162,7 @@ type priceEstimate struct {
 	breakdown map[string]float64
 }
 
-func (p priceTable) calculate(route, requested string, body []byte, webSearchEnabled bool) (priceEstimate, error) {
+func (p priceTable) calculate(route string, request requestData, body []byte) (priceEstimate, error) {
 	var response usageResponse
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if dec.Decode(&response) != nil {
@@ -161,7 +172,7 @@ func (p priceTable) calculate(route, requested string, body []byte, webSearchEna
 	if u == nil {
 		return priceEstimate{}, errors.New("missing_usage")
 	}
-	model := requested
+	model := request.model
 	if route == responses && response.Model != "" {
 		model = response.Model
 	}
@@ -194,10 +205,8 @@ func (p priceTable) calculate(route, requested string, body []byte, webSearchEna
 			stats: fmt.Sprintf(" input_tokens=%d cached_tokens=%d output_tokens=%d", input, d.Cached, output),
 		}
 		requests := response.ToolUsage.WebSearch.Requests
-		if requests == nil && webSearchEnabled && response.completedWithoutSearch() {
-			return estimate, nil
-		}
-		if webSearchEnabled || (requests != nil && *requests != 0) {
+		searchUsed := request.webSearch || (requests != nil && *requests != 0)
+		if searchUsed && !(requests == nil && response.completedWithoutSearch()) {
 			if requests == nil || *requests < 0 {
 				return priceEstimate{}, errors.New("invalid_web_search_usage")
 			}
@@ -211,6 +220,15 @@ func (p priceTable) calculate(route, requested string, body []byte, webSearchEna
 				estimate.breakdown = map[string]float64{"web_search": fee}
 			}
 		}
+		if fee, used, err := p.imageToolCost(request.imageToolModel, response); err != nil {
+			return priceEstimate{}, err
+		} else if used {
+			estimate.total += fee
+			if estimate.breakdown == nil {
+				estimate.breakdown = make(map[string]float64)
+			}
+			estimate.breakdown["image_generation"] = fee
+		}
 		return estimate, nil
 	}
 	it, ii, iok := splitTokens(input, u.InputDetails, true)
@@ -223,6 +241,70 @@ func (p priceTable) calculate(route, requested string, body []byte, webSearchEna
 		total: cost / 1e6,
 		stats: fmt.Sprintf(" text_in=%d image_in=%d text_out=%d image_out=%d", it, ii, ot, oi),
 	}, nil
+}
+
+type imageToolUsage struct {
+	Input         *int64       `json:"input_tokens"`
+	Output        *int64       `json:"output_tokens"`
+	InputDetails  tokenDetails `json:"input_tokens_details"`
+	OutputDetails tokenDetails `json:"output_tokens_details"`
+	Cached        *int64       `json:"cached_tokens"`
+	CacheDetails  *struct {
+		Text  int64 `json:"cached_text_tokens"`
+		Image int64 `json:"cached_image_tokens"`
+	} `json:"cached_tokens_details"`
+}
+
+func (p priceTable) imageToolCost(model string, response usageResponse) (float64, bool, error) {
+	used := false
+	for _, item := range response.Output {
+		if item.Type == "image_generation_call" {
+			used = true
+			break
+		}
+	}
+	u := response.ToolUsage.ImageGen
+	if !used && (u == nil || (u.Input != nil && *u.Input == 0 && u.Output != nil && *u.Output == 0)) {
+		return 0, false, nil
+	}
+	if u == nil || u.Input == nil || *u.Input < 0 || u.Output == nil || *u.Output < 0 || (used && *u.Input == 0 && *u.Output == 0) {
+		return 0, false, errors.New("invalid_image_tool_usage")
+	}
+	rate, ok := p.models[images][model]
+	if !ok {
+		return 0, false, errors.New("unknown_image_model_price")
+	}
+	it, ii, iok := splitTokens(*u.Input, u.InputDetails, true)
+	ot, oi, ook := splitTokens(*u.Output, u.OutputDetails, false)
+	if !iok || !ook || (*u.Input > 0 && u.InputDetails.Text == nil && u.InputDetails.Image == nil) {
+		return 0, false, errors.New("invalid_image_tool_usage")
+	}
+	var cachedText, cachedImage int64
+	if u.CacheDetails != nil {
+		cachedText, cachedImage = u.CacheDetails.Text, u.CacheDetails.Image
+	} else if u.Cached != nil && *u.Cached != 0 {
+		switch {
+		case ii == 0:
+			cachedText = *u.Cached
+		case it == 0:
+			cachedImage = *u.Cached
+		default:
+			return 0, false, errors.New("invalid_image_tool_cache_usage")
+		}
+	}
+	if cachedText < 0 || cachedText > it || cachedImage < 0 || cachedImage > ii ||
+		(u.Cached != nil && cachedText+cachedImage != *u.Cached) {
+		return 0, false, errors.New("invalid_image_tool_cache_usage")
+	}
+	textCacheRate, textCacheKnown := rate[cachedTextIn]
+	imageCacheRate, imageCacheKnown := rate[cachedImageIn]
+	if (cachedText > 0 && !textCacheKnown) || (cachedImage > 0 && !imageCacheKnown) {
+		return 0, false, errors.New("missing_image_tool_cache_price")
+	}
+	cost := float64(it-cachedText)*rate[textIn] + float64(ii-cachedImage)*rate[imageIn] +
+		float64(cachedText)*textCacheRate + float64(cachedImage)*imageCacheRate +
+		float64(ot)*rate[textOut] + float64(oi)*rate[imageOut]
+	return cost / 1e6, true, nil
 }
 
 func splitTokens(total int64, details tokenDetails, preferText bool) (text, image int64, ok bool) {
