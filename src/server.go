@@ -306,14 +306,17 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, path string) {
 	costDetail := ""
 	if path != files {
 		result["cost_usd"] = nil
-		cost, stats, priceErr := g.prices.calculate(path, p.model, body, p.webSearch)
+		estimate, priceErr := g.prices.calculate(path, p.model, body, p.webSearch)
 		if priceErr != nil {
 			logger.Error("%s %s -> HTTP %d (%s) model=%q cost=unavailable reason=%s request_id=%q", r.Method, target, status, elapsed(), p.model, priceErr, requestID)
 			writeJSON(w, status, result)
 			return
 		}
-		result["cost_usd"] = cost
-		costDetail = " model=" + strconv.Quote(p.model) + " cost=$" + logCost(cost) + stats
+		result["cost_usd"] = estimate.total
+		if len(estimate.breakdown) != 0 {
+			result["cost_breakdown_usd"] = estimate.breakdown
+		}
+		costDetail = " model=" + strconv.Quote(p.model) + " cost=$" + logCost(estimate.total) + estimate.stats
 	}
 	logger.Debug("%s %s -> HTTP %d (%s)%s%s request_id=%q", r.Method, target, status, elapsed(), p.details, costDetail, requestID)
 	writeJSON(w, status, result)

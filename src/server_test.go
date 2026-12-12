@@ -131,6 +131,14 @@ func TestGatewayRoutes(t *testing.T) {
 			if string(result["response"]) != tc.upstream {
 				t.Fatal("upstream response changed")
 			}
+			if tc.name == "paid searches" {
+				var breakdown map[string]float64
+				if err := json.Unmarshal(result["cost_breakdown_usd"], &breakdown); err != nil || breakdown["web_search"] != 0.03 {
+					t.Fatalf("unexpected cost breakdown: %s", result["cost_breakdown_usd"])
+				}
+			} else if _, exists := result["cost_breakdown_usd"]; exists {
+				t.Fatalf("unexpected cost breakdown: %s", result["cost_breakdown_usd"])
+			}
 			if tc.cost == "" || tc.cost == "null" {
 				if string(result["cost_usd"]) != tc.cost {
 					t.Fatalf("unexpected cost: %s", result["cost_usd"])

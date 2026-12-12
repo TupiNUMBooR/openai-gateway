@@ -145,15 +145,21 @@ func (r usageResponse) completedWithoutSearch() bool {
 	return answered
 }
 
-func (p priceTable) calculate(route, requested string, body []byte, webSearchEnabled bool) (float64, string, error) {
+type priceEstimate struct {
+	total     float64
+	stats     string
+	breakdown map[string]float64
+}
+
+func (p priceTable) calculate(route, requested string, body []byte, webSearchEnabled bool) (priceEstimate, error) {
 	var response usageResponse
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if dec.Decode(&response) != nil {
-		return 0, "", errors.New("invalid_usage")
+		return priceEstimate{}, errors.New("invalid_usage")
 	}
 	u := response.Usage
 	if u == nil {
-		return 0, "", errors.New("missing_usage")
+		return priceEstimate{}, errors.New("missing_usage")
 	}
 	model := requested
 	if route == responses && response.Model != "" {
@@ -161,16 +167,16 @@ func (p priceTable) calculate(route, requested string, body []byte, webSearchEna
 	}
 	rate, ok := p.models[route][model]
 	if !ok {
-		return 0, "", errors.New("unknown_response_model_price")
+		return priceEstimate{}, errors.New("unknown_response_model_price")
 	}
 	if route == transcriptions {
 		if u.Type != "duration" || u.Seconds == nil || *u.Seconds < 0 {
-			return 0, "", errors.New("invalid_duration_usage")
+			return priceEstimate{}, errors.New("invalid_duration_usage")
 		}
-		return *u.Seconds * rate[minute] / 60, fmt.Sprintf(" seconds=%g", *u.Seconds), nil
+		return priceEstimate{total: *u.Seconds * rate[minute] / 60, stats: fmt.Sprintf(" seconds=%g", *u.Seconds)}, nil
 	}
 	if u.Input == nil || u.Output == nil || *u.Input < 0 || *u.Output < 0 {
-		return 0, "", errors.New("invalid_token_usage")
+		return priceEstimate{}, errors.New("invalid_token_usage")
 	}
 	input, output := *u.Input, *u.Output
 	if route == responses {
@@ -178,35 +184,45 @@ func (p priceTable) calculate(route, requested string, body []byte, webSearchEna
 		short, long := d.WriteDetails.Short, d.WriteDetails.Long
 		if d.Cached < 0 || d.Cached > input || d.Written < 0 || d.Written > input-d.Cached ||
 			short < 0 || short > d.Written || long != d.Written-short {
-			return 0, "", errors.New("invalid_cache_usage")
+			return priceEstimate{}, errors.New("invalid_cache_usage")
 		}
 		regular := input - d.Cached - d.Written
 		cost := float64(regular)*rate[in] + float64(d.Cached)*rate[cache] + float64(short)*rate[write30] + float64(long)*rate[write12] + float64(output)*rate[out]
 		cost /= 1e6
-		stats := fmt.Sprintf(" input_tokens=%d cached_tokens=%d output_tokens=%d", input, d.Cached, output)
+		estimate := priceEstimate{
+			total: cost,
+			stats: fmt.Sprintf(" input_tokens=%d cached_tokens=%d output_tokens=%d", input, d.Cached, output),
+		}
 		requests := response.ToolUsage.WebSearch.Requests
 		if requests == nil && webSearchEnabled && response.completedWithoutSearch() {
-			return cost, stats, nil
+			return estimate, nil
 		}
 		if webSearchEnabled || (requests != nil && *requests != 0) {
 			if requests == nil || *requests < 0 {
-				return 0, "", errors.New("invalid_web_search_usage")
+				return priceEstimate{}, errors.New("invalid_web_search_usage")
 			}
 			if p.webSearch == nil {
-				return 0, "", errors.New("missing_web_search_price")
+				return priceEstimate{}, errors.New("missing_web_search_price")
 			}
-			cost += float64(*requests) * *p.webSearch
-			stats += fmt.Sprintf(" web_search_requests=%d", *requests)
+			fee := float64(*requests) * *p.webSearch
+			estimate.total += fee
+			estimate.stats += fmt.Sprintf(" web_search_requests=%d", *requests)
+			if *requests > 0 {
+				estimate.breakdown = map[string]float64{"web_search": fee}
+			}
 		}
-		return cost, stats, nil
+		return estimate, nil
 	}
 	it, ii, iok := splitTokens(input, u.InputDetails, true)
 	ot, oi, ook := splitTokens(output, u.OutputDetails, false)
 	if !iok || !ook {
-		return 0, "", errors.New("invalid_image_token_usage")
+		return priceEstimate{}, errors.New("invalid_image_token_usage")
 	}
 	cost := float64(it)*rate[textIn] + float64(ii)*rate[imageIn] + float64(ot)*rate[textOut] + float64(oi)*rate[imageOut]
-	return cost / 1e6, fmt.Sprintf(" text_in=%d image_in=%d text_out=%d image_out=%d", it, ii, ot, oi), nil
+	return priceEstimate{
+		total: cost / 1e6,
+		stats: fmt.Sprintf(" text_in=%d image_in=%d text_out=%d image_out=%d", it, ii, ot, oi),
+	}, nil
 }
 
 func splitTokens(total int64, details tokenDetails, preferText bool) (text, image int64, ok bool) {
