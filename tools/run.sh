@@ -2,9 +2,23 @@
 # run.sh
 set -euo pipefail
 
-echo up
+cleanup() {
+  local status=$? cleanup_status=0
+  printf '\n=== Stop containers ===\n'
+  docker compose down --remove-orphans || cleanup_status=$?
+  if (( status == 0 )); then
+    status=$cleanup_status
+  fi
+  exit "$status"
+}
+
+printf '\n=== Remove old containers ===\n'
+docker compose down --remove-orphans
+
+trap cleanup EXIT
+
+printf '\n=== Build and start ===\n'
 docker compose up -d --build
-echo logs
-docker compose logs -f openai-gateway || :
-echo down
-docker compose down
+
+printf '\n=== Follow gateway logs ===\n'
+docker compose logs -f openai-gateway
